@@ -5,6 +5,16 @@ Sign PDFs. Keep the originals.
 A *paraph* is the flourish under a signature. This is a small signing platform:
 one Rust binary, one SQLite file, four dependencies.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/editor-dark.png">
+  <img src="docs/editor.png" alt="The Paraph editor: a sublease agreement signed by its owner and by a guest, with saved signatures in a tray beside the page.">
+</picture>
+
+## Run it
+
+You need [Rust](https://rustup.rs) 1.89 or newer. Nothing else: SQLite is
+compiled in.
+
 ```bash
 cargo run --release
 ```
@@ -12,6 +22,9 @@ cargo run --release
 Then open <http://127.0.0.1:7878>. Create an account, drop in a PDF, draw a
 signature, click where it goes, download. Or make a signing link and send it to
 someone else: they sign without an account.
+
+The build leaves one file, `target/release/paraph`, about 4 MB. Copy it
+anywhere and run it; the stylesheet, scripts and PDF viewer are inside it.
 
 | Setting       | Default          |                                   |
 | ------------- | ---------------- | --------------------------------- |
@@ -104,3 +117,8 @@ cargo test
 - There is no email. You deliver signing links yourself.
 - Documents cannot be deleted yet. That is deliberate for now: the first
   promise is that an original is never lost.
+
+## License
+
+[MIT](LICENSE). The two vendored pdf.js files in `assets/` are Mozilla's, under
+the Apache License 2.0; their notice is at the top of each file.
