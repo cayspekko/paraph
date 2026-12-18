@@ -7,6 +7,13 @@ use crate::app::Holder;
 use crate::db::{Document, Placement, Signature};
 
 /// A paraph: the flourish under a signature. It draws itself on the front door.
+const MONOGRAM: &str = r##"<svg class="monogram" viewBox="-40 -40 80 80" aria-hidden="true" fill="none" stroke="currentColor">
+  <defs><ellipse id="loop" rx="30" ry="38"/><g id="petals"><use href="#loop"/><use href="#loop" transform="rotate(15)"/><use href="#loop" transform="rotate(30)"/></g></defs>
+  <g stroke-width=".6"><use href="#petals"/><use href="#petals" transform="rotate(45)"/><use href="#petals" transform="rotate(90)"/><use href="#petals" transform="rotate(135)"/></g>
+  <circle r="26"/>
+  <path fill="currentColor" stroke="none" d="M-15 15q6 0 7-5l6-22q-7 1-10 7l-1-1q3-9 17-9c20 0 13 21-4 18l.4-1.5C12 3 17-14 3-13L-3 10q-1 4 5 4l-.4 1.5-17 1z"/>
+</svg>"##;
+
 const FLOURISH: &str = r#"<svg class="flourish" viewBox="0 0 200 24" aria-hidden="true"><path pathLength="1" d="M4 15C38 1 64 3 55 13S84 25 112 10s50-7 84 3"/></svg>"#;
 
 pub fn esc(text: &str) -> String {
@@ -46,6 +53,7 @@ pub fn door(assets: &str, email: &str, error: &str) -> String {
     };
     let body = format!(
         r#"<main>
+  {MONOGRAM}
   <h1 class="wordmark">Paraph{FLOURISH}</h1>
   <p class="lede">Sign documents. Keep the originals.</p>
   <form method="post" action="/session">
@@ -64,6 +72,7 @@ pub fn door(assets: &str, email: &str, error: &str) -> String {
 pub fn notice(assets: &str, title: &str, message: &str) -> String {
     let body = format!(
         r#"<main>
+  {MONOGRAM}
   <h1 class="wordmark">Paraph</h1>
   <h2>{}</h2>
   <p class="lede">{}</p>
@@ -110,6 +119,7 @@ pub fn home(assets: &str, email: &str, documents: &[Document], signatures: &[Sig
 
     let body = format!(
         r#"<header class="bar">
+  {MONOGRAM}
   <a class="wordmark" href="/">Paraph</a>
   <span class="spacer"></span>
   <span class="who">{email}</span>
@@ -120,13 +130,14 @@ pub fn home(assets: &str, email: &str, documents: &[Document], signatures: &[Sig
     <h2>Documents</h2>
     <label class="drop" id="drop">
       <input type="file" accept="application/pdf,.pdf" hidden>
+      <svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M6 24V2h13l7 7v15M19 2v7h7M16 30V14m-6 6 6-6 6 6"/></svg>
       <strong>Drop a PDF here</strong><span>or click to choose one</span>
     </label>
     {rows}
   </section>
   <aside>
     <h2>Signatures</h2>
-    <p class="hint">Draw a signature once and keep it. Placing it on a document is a separate step, so the same ink can sign many.</p>
+    <p class="hint">Save a signature here, then place it on any document when you’re ready.</p>
     <div class="slips">{slips}<button class="slip new" id="new-signature">New signature</button></div>
   </aside>
 </main>"#,
@@ -141,12 +152,12 @@ pub fn editor(assets: &str, document: &Document, holder: &Holder, signatures: &[
         placements
             .iter()
             .filter(|p| (p.via == holder.via) == mine)
-            .map(|p| esc(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", p.page, p.rect[0], p.rect[1], p.rect[2], p.rect[3], p.ink, p.signer)))
+            .map(|p| esc(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", p.page, p.rect[0], p.rect[1], p.rect[2], p.rect[3], p.kind, p.ink, p.signer)))
             .collect()
     };
 
     let mut signers: Vec<(&str, &str, i64)> = Vec::new();
-    for p in placements {
+    for p in placements.iter().filter(|p| p.kind == "signature") {
         match signers.iter_mut().find(|(via, name, _)| (*via, *name) == (&p.via, &p.signer)) {
             Some(entry) => entry.2 += 1,
             None => signers.push((&p.via, &p.signer, 1)),
@@ -169,7 +180,7 @@ pub fn editor(assets: &str, document: &Document, holder: &Holder, signatures: &[
             r#"<a class="back" href="/" aria-label="Back to documents">←</a>"#,
             r#"<button id="share">Signing link</button>"#,
             "Signatures",
-            "Choose a signature, then click the page where it belongs.",
+            "Choose a signature or the timestamp, then click the page where it belongs.",
             "New signature",
         ),
         false => (

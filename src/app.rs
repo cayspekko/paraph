@@ -209,16 +209,17 @@ impl Cx<'_> {
     }
 }
 
-/// One line of the placements format: `page ⇥ x ⇥ y ⇥ w ⇥ h ⇥ ink`.
-fn placement(line: &str, pages: i64) -> Option<(i64, [f64; 4], &str)> {
+/// One line of the placements format: `page ⇥ x ⇥ y ⇥ w ⇥ h ⇥ kind ⇥ ink`.
+fn placement(line: &str, pages: i64) -> Option<(i64, [f64; 4], &str, &str)> {
     let fields: Vec<&str> = line.split('\t').collect();
-    let &[page, x, y, w, h, ink] = fields.as_slice() else { return None };
+    let &[page, x, y, w, h, kind, ink] = fields.as_slice() else { return None };
     let page = page.parse().ok().filter(|page| (0..pages).contains(page))?;
     let [x, y, w, h] = [x, y, w, h].map(|n| n.parse::<f64>().ok().filter(|n| n.is_finite()));
     let rect = [x?, y?, w?, h?];
     let [x, y, w, h] = rect;
     let on_page = x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0 && x + w <= 1.001 && y + h <= 1.001;
-    (on_page && Ink::parse(ink).is_some()).then_some((page, rect, ink))
+    let known = matches!(kind, "signature" | "timestamp");
+    (on_page && known && Ink::parse(ink).is_some()).then_some((page, rect, kind, ink))
 }
 
 fn cookie(value: &str, max_age: u64, secure: bool) -> String {
@@ -252,11 +253,13 @@ mod tests {
     #[test]
     fn placements_must_sit_on_a_page_that_exists() {
         let ink = "600 200 24;10,10 20,20";
-        assert!(placement(&format!("0\t0.1\t0.2\t0.3\t0.05\t{ink}"), 2).is_some());
-        assert!(placement(&format!("2\t0.1\t0.2\t0.3\t0.05\t{ink}"), 2).is_none(), "no such page");
-        assert!(placement(&format!("0\t0.9\t0.2\t0.3\t0.05\t{ink}"), 2).is_none(), "off the right edge");
-        assert!(placement(&format!("0\tNaN\t0.2\t0.3\t0.05\t{ink}"), 2).is_none());
-        assert!(placement("0\t0.1\t0.2\t0.3\t0.05\tnot ink", 2).is_none());
+        assert!(placement(&format!("0\t0.1\t0.2\t0.3\t0.05\tsignature\t{ink}"), 2).is_some());
+        assert!(placement(&format!("1\t0.1\t0.2\t0.3\t0.05\ttimestamp\t{ink}"), 2).is_some());
+        assert!(placement(&format!("0\t0.1\t0.2\t0.3\t0.05\tdoodle\t{ink}"), 2).is_none(), "no such kind");
+        assert!(placement(&format!("2\t0.1\t0.2\t0.3\t0.05\tsignature\t{ink}"), 2).is_none(), "no such page");
+        assert!(placement(&format!("0\t0.9\t0.2\t0.3\t0.05\tsignature\t{ink}"), 2).is_none(), "off the right edge");
+        assert!(placement(&format!("0\tNaN\t0.2\t0.3\t0.05\tsignature\t{ink}"), 2).is_none());
+        assert!(placement("0\t0.1\t0.2\t0.3\t0.05\tsignature\tnot ink", 2).is_none());
         assert!(placement("", 2).is_none());
     }
 

@@ -5,8 +5,9 @@
 //! * a **document** is an uploaded PDF. Its bytes are written once and a
 //!   trigger refuses every later change, so the original cannot be lost;
 //! * a **signature** is ink a user keeps, to use again and again;
-//! * a **placement** is ink on a page. It carries its own copy of the ink, so
-//!   editing or deleting a saved signature never alters a signed document.
+//! * a **placement** is ink on a page: a signature, or a timestamp. It carries
+//!   its own copy of the ink, so editing or deleting a saved signature never
+//!   alters a signed document.
 //!
 //! There is no table of signed PDFs. A signed copy is computed on request from
 //! a document and its placements (see `pdf::sign`).
@@ -63,7 +64,8 @@ CREATE TABLE IF NOT EXISTS placements (
     page        INTEGER NOT NULL,
     x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
     ink         TEXT NOT NULL,
-    created     INTEGER NOT NULL DEFAULT (unixepoch())
+    created     INTEGER NOT NULL DEFAULT (unixepoch()),
+    kind        TEXT NOT NULL DEFAULT 'signature'  -- or 'timestamp'
 );
 CREATE INDEX IF NOT EXISTS placements_by_document ON placements (document_id);
 ";
@@ -78,6 +80,10 @@ pub fn open(path: &str) -> Result<Connection> {
 /// Create the schema if needed and return the server's secret, minting it on first run.
 pub fn prepare(db: &Connection, fresh_secret: &[u8]) -> Result<Vec<u8>> {
     db.execute_batch(SCHEMA)?;
+    // A database from before timestamps: everything placed in it so far is a signature.
+    if db.prepare("SELECT kind FROM placements LIMIT 0").is_err() {
+        db.execute_batch("ALTER TABLE placements ADD COLUMN kind TEXT NOT NULL DEFAULT 'signature'")?;
+    }
     db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('secret', ?1)", [fresh_secret])?;
     db.query_row("SELECT value FROM meta WHERE key = 'secret'", [], |row| row.get(0))
 }
@@ -126,7 +132,7 @@ pub struct Document {
 
 const DOCUMENT: &str = "
     SELECT id, user_id, name, pages, sha256, created,
-           (SELECT count(*) FROM placements WHERE document_id = documents.id)
+           (SELECT count(*) FROM placements WHERE document_id = documents.id AND kind = 'signature')
     FROM documents";
 
 fn document_row(r: &rusqlite::Row) -> Result<Document> {
@@ -187,25 +193,26 @@ pub struct Placement {
     pub signer: String,
     pub page: i64,
     pub rect: [f64; 4],
+    pub kind: String,
     pub ink: String,
 }
 
 pub fn placements(db: &Connection, document_id: &str) -> Result<Vec<Placement>> {
-    db.prepare_cached("SELECT via, signer, page, x, y, w, h, ink FROM placements WHERE document_id = ?1 ORDER BY id")?
+    db.prepare_cached("SELECT via, signer, page, x, y, w, h, kind, ink FROM placements WHERE document_id = ?1 ORDER BY id")?
         .query_map([document_id], |r| {
-            Ok(Placement { via: r.get(0)?, signer: r.get(1)?, page: r.get(2)?, rect: [r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?], ink: r.get(7)? })
+            Ok(Placement { via: r.get(0)?, signer: r.get(1)?, page: r.get(2)?, rect: [r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?], kind: r.get(7)?, ink: r.get(8)? })
         })?
         .collect()
 }
 
 /// Replace everything one holder has placed on a document, all at once.
 /// Saving the whole set makes the editor's autosave idempotent: last write wins.
-pub fn replace_placements(db: &Connection, document_id: &str, via: &str, signer: &str, placements: &[(i64, [f64; 4], &str)]) -> Result<()> {
+pub fn replace_placements(db: &Connection, document_id: &str, via: &str, signer: &str, placements: &[(i64, [f64; 4], &str, &str)]) -> Result<()> {
     let tx = db.unchecked_transaction()?;
     tx.execute("DELETE FROM placements WHERE document_id = ?1 AND via = ?2", [document_id, via])?;
-    let mut insert = tx.prepare_cached("INSERT INTO placements (document_id, via, signer, page, x, y, w, h, ink) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
-    for &(page, [x, y, w, h], ink) in placements {
-        insert.execute(params![document_id, via, signer, page, x, y, w, h, ink])?;
+    let mut insert = tx.prepare_cached("INSERT INTO placements (document_id, via, signer, page, x, y, w, h, kind, ink) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?;
+    for &(page, [x, y, w, h], kind, ink) in placements {
+        insert.execute(params![document_id, via, signer, page, x, y, w, h, kind, ink])?;
     }
     drop(insert);
     tx.commit()
@@ -250,16 +257,28 @@ mod tests {
     }
 
     #[test]
+    fn an_older_database_learns_that_its_placements_are_signatures() {
+        let db = fresh();
+        let user = add_user(&db, "ada@example.com", b"s", b"h").unwrap().unwrap();
+        add_document(&db, "doc", user, "Lease.pdf", 1, "abc", b"%PDF").unwrap();
+        db.execute_batch("ALTER TABLE placements DROP COLUMN kind").unwrap();
+        db.execute("INSERT INTO placements (document_id, via, signer, page, x, y, w, h, ink) VALUES ('doc', '', 'ada', 0, 0, 0, 1, 1, 'ink')", []).unwrap();
+
+        prepare(&db, b"secret").unwrap();
+        assert_eq!(placements(&db, "doc").unwrap()[0].kind, "signature");
+    }
+
+    #[test]
     fn each_holder_replaces_only_their_own_placements() {
         let db = fresh();
         let user = add_user(&db, "ada@example.com", b"s", b"h").unwrap().unwrap();
         add_document(&db, "doc", user, "Lease.pdf", 2, "abc", b"%PDF").unwrap();
         let spot = [0.1, 0.2, 0.3, 0.05];
 
-        replace_placements(&db, "doc", "", "ada@example.com", &[(0, spot, "ink-a"), (1, spot, "ink-a")]).unwrap();
-        replace_placements(&db, "doc", "nonce", "Grace", &[(1, spot, "ink-g")]).unwrap();
+        replace_placements(&db, "doc", "", "ada@example.com", &[(0, spot, "signature", "ink-a"), (1, spot, "timestamp", "ink-t")]).unwrap();
+        replace_placements(&db, "doc", "nonce", "Grace", &[(1, spot, "signature", "ink-g")]).unwrap();
         assert_eq!(placements(&db, "doc").unwrap().len(), 3);
-        assert_eq!(document(&db, "doc").unwrap().unwrap().signatures, 3);
+        assert_eq!(document(&db, "doc").unwrap().unwrap().signatures, 2, "a timestamp is not a signature");
 
         replace_placements(&db, "doc", "", "ada@example.com", &[]).unwrap();
         let left = placements(&db, "doc").unwrap();

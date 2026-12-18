@@ -11,6 +11,7 @@ const JS: &str = "text/javascript; charset=utf-8";
 const FILES: &[(&str, &str, &[u8])] = &[
     ("app.css", "text/css; charset=utf-8", include_bytes!("../assets/app.css")),
     ("ink.js", JS, include_bytes!("../assets/ink.js")),
+    ("clock.js", JS, include_bytes!("../assets/clock.js")),
     ("home.js", JS, include_bytes!("../assets/home.js")),
     ("editor.js", JS, include_bytes!("../assets/editor.js")),
     ("pdf.min.mjs", JS, include_bytes!("../assets/pdf.min.mjs")),

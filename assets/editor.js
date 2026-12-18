@@ -1,10 +1,12 @@
 // The editor: show the pages, put ink on them, keep the server in step.
 //
-// A placement is { page, x, y, w, h, ink } with x, y, w, h as fractions of the
-// page as displayed. Fractions survive zooming and resizing untouched, and are
+// A placement is { page, x, y, w, h, kind, ink } with x, y, w, h as fractions of
+// the page as displayed, and kind either 'signature' or 'timestamp'. Fractions
+// survive zooming and resizing untouched, and are
 // exactly what the server needs to stamp the PDF (see src/pdf.rs).
 
 import { getDocument, GlobalWorkerOptions } from './pdf.min.mjs';
+import { LINE, timestamp } from './clock.js';
 import { drawInk, hydrate, openPad, parseInk } from './ink.js';
 
 GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.mjs', import.meta.url).href;
@@ -19,7 +21,7 @@ let signer = editor.dataset.signer;
 
 const layers = [];      // one transparent overlay per page
 const placements = [];  // everything on the document; only `mine` can be changed
-let armed = null;       // ink waiting to be placed
+let armed = null;       // the slip whose ink is waiting to be placed
 let selected = null;
 
 // ─── Pages ──────────────────────────────────────────────────────────────────
@@ -73,7 +75,7 @@ function mount(placement) {
   layers[placement.page]?.append(box);
   if (!placement.mine) {
     box.classList.add('locked');
-    box.title = `Signed by ${placement.signer}`;
+    box.title = `${placement.kind === 'timestamp' ? 'Timestamped' : 'Signed'} by ${placement.signer}`;
     return;
   }
 
@@ -136,10 +138,14 @@ function discard(placement) {
 
 const ghost = make('div', 'ghost');
 
-/** Where the armed ink would land if dropped under the pointer: about a signature line tall. */
+// How tall ink lands, as a fraction of the page: a signature fills a signature
+// line, a timestamp sits at the size of the text around it, tails or none.
+const TALL = { signature: () => .07, timestamp: ink => .014 * ink.height / LINE };
+
+/** Where the armed ink would land if dropped under the pointer. */
 function landing(layer, event) {
-  const page = layer.getBoundingClientRect(), ink = parseInk(armed);
-  const w = Math.min(.3, .07 * (ink.width / ink.height) * (page.height / page.width));
+  const page = layer.getBoundingClientRect(), ink = parseInk(armed.dataset.ink);
+  const w = Math.min(.3, TALL[armed.dataset.kind](ink) * (ink.width / ink.height) * (page.height / page.width));
   const h = w * (ink.height / ink.width) * (page.width / page.height);
   return {
     w, h,
@@ -154,7 +160,7 @@ function hover(layer, event) {
 }
 
 function place(page, layer, event) {
-  const placement = { page, ink: armed, mine: true, ...landing(layer, event) };
+  const placement = { page, kind: armed.dataset.kind, ink: armed.dataset.ink, mine: true, ...landing(layer, event) };
   placements.push(placement);
   mount(placement);
   arm(null);
@@ -162,26 +168,52 @@ function place(page, layer, event) {
   save();
 }
 
-function arm(ink) {
-  armed = ink;
+function arm(slip) {
+  armed = slip;
   ghost.remove();
-  if (ink) ghost.replaceChildren(drawInk(ink));
-  editor.classList.toggle('arming', !!ink);
-  for (const slip of slips.children) slip.classList.toggle('armed', !!ink && slip.dataset.ink === ink);
+  if (slip) ghost.replaceChildren(drawInk(slip.dataset.ink));
+  editor.classList.toggle('arming', !!slip);
+  for (const each of slips.querySelectorAll('.slip')) each.classList.toggle('armed', each === slip);
 }
 
 // ─── The tray ───────────────────────────────────────────────────────────────
 
-function addSlip(ink, name) {
+function slipOf(ink, name, kind = 'signature') {
   const slip = make('button', 'slip');
-  slip.dataset.ink = ink;
+  Object.assign(slip.dataset, { ink, kind });
   slip.append(drawInk(ink), Object.assign(make('span'), { textContent: name }));
-  slips.append(slip);
+  return slip;
 }
 
+// The timestamp is a slip like the others, except that its ink is never kept:
+// it is written afresh from today's date. The toggle beside its name turns to
+// the next way of writing a date, and the browser remembers which was chosen.
+for (const slip of slips.children) slip.dataset.kind = 'signature';
+let style = +localStorage.getItem('date-format') || 0;
+const [stand, clock, turn] = [make('div', 'stand'), slipOf(timestamp(style), 'Timestamp', 'timestamp'), make('button', 'turn quiet')];
+Object.assign(turn, { textContent: '⇄', title: 'Change the date format', ariaLabel: 'Change the date format' });
+stand.append(clock, turn);
+slips.append(stand);
+
+const addSlip = (ink, name) => slips.insertBefore(slipOf(ink, name), stand);  // the timestamp stays last
+
+function wind() {
+  clock.dataset.ink = timestamp(style);
+  drawInk(clock.dataset.ink, clock.firstElementChild);
+  if (armed === clock) arm(clock);  // the ink in hand follows the slip
+}
+setInterval(wind, 60_000);  // a page left open past midnight still tells the right day
+
+turn.addEventListener('click', () => {
+  localStorage.setItem('date-format', ++style);
+  wind();
+});
+
 slips.addEventListener('click', event => {
-  const ink = event.target.closest('.slip')?.dataset.ink;
-  if (ink) arm(armed === ink ? null : ink);
+  const slip = event.target.closest('.slip');
+  if (!slip) return;
+  if (slip === clock) wind();
+  arm(armed === slip ? null : slip);
 });
 
 $('#draw').addEventListener('click', async () => {
@@ -195,8 +227,7 @@ $('#draw').addEventListener('click', async () => {
     signer = made.name;
     if (placements.some(placement => placement.mine)) save();
   }
-  addSlip(made.ink, made.name);
-  arm(made.ink);
+  arm(addSlip(made.ink, made.name));
 });
 
 $('#share')?.addEventListener('click', async () => {
@@ -242,7 +273,7 @@ function flush() {
   unsaved = false;
   const body = placements
     .filter(placement => placement.mine)
-    .map(({ page, x, y, w, h, ink }) => [page, ...[x, y, w, h].map(n => n.toFixed(5)), ink].join('\t'))
+    .map(({ page, x, y, w, h, kind, ink }) => [page, ...[x, y, w, h].map(n => n.toFixed(5)), kind, ink].join('\t'))
     .join('\n');
   return saving = saving
     .then(() => fetch(`${base}/placements?by=${encodeURIComponent(signer)}`, { method: 'PUT', body }))
@@ -277,12 +308,12 @@ addEventListener('keydown', event => {
 // ─── Begin ──────────────────────────────────────────────────────────────────
 
 const read = (id, mine) => $(id).textContent.split('\n').filter(Boolean).map(line => {
-  const [page, x, y, w, h, ink, signer] = line.split('\t');
-  return { page: +page, x: +x, y: +y, w: +w, h: +h, ink, signer, mine };
+  const [page, x, y, w, h, kind, ink, signer] = line.split('\t');
+  return { page: +page, x: +x, y: +y, w: +w, h: +h, kind, ink, signer, mine };
 });
 
 hydrate();
 placements.push(...read('#theirs', false), ...read('#mine', true));
 placements.forEach(mount);
-// A guest returning to their link finds the ink they already used.
-if (role === 'guest') new Set(placements.filter(p => p.mine).map(p => p.ink)).forEach(ink => addSlip(ink, signer));
+// A guest returning to their link finds the signature they already used.
+if (role === 'guest') new Set(placements.filter(p => p.mine && p.kind === 'signature').map(p => p.ink)).forEach(ink => addSlip(ink, signer));
